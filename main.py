@@ -36,6 +36,8 @@ GITHUB_TOKEN = os.getenv("GITHUB_TOKEN")
 GITHUB_REPO = os.getenv("GITHUB_REPO")
 GITHUB_BRANCH = os.getenv("GITHUB_BRANCH", "main")
 
+MAX_TELEGRAM_FILE_SIZE = 50 * 1024 * 1024  # 50 МБ
+
 BACK_BTN = "🔙 Назад"
 MAIN_MENU_BTN = "🏠 Головне меню"
 
@@ -195,11 +197,22 @@ async def save_books_to_github(books: list, commit_message: str):
     return False
 
 
+async def auto_remove_broken_book(book: dict):
+    title = book.get("title", "Без назви")
+    file_id = book.get("file_id")
+    books = await load_books_from_github()
+    updated = [
+        b for b in books
+        if not (b.get("title") == title and b.get("file_id") == file_id)
+    ]
+    if len(updated) != len(books):
+        await save_books_to_github(updated, f"Auto-remove broken book: {title}")
+
+
 async def send_book_item(update: Update, book: dict, discipline_fallback: str = ""):
     title = book.get("title", "Без назви")
     disc = book.get("discipline") or discipline_fallback
     file_id = book.get("file_id")
-    ext_link = book.get("external_link")
 
     msg_text = f"📖 **{title}**\nДисципліна: {disc}"
     try:
@@ -209,26 +222,17 @@ async def send_book_item(update: Update, book: dict, discipline_fallback: str = 
                 caption=msg_text,
                 parse_mode="Markdown",
             )
-        elif ext_link:
-            kb = InlineKeyboardMarkup([[InlineKeyboardButton("🔗 Відкрити посилання", url=ext_link)]])
-            await update.effective_message.reply_text(msg_text, reply_markup=kb, parse_mode="Markdown")
         else:
+            await auto_remove_broken_book(book)
             await update.effective_message.reply_text(
-                f"⚠️ У матеріалу «{title}» немає файлу або посилання.",
-                parse_mode="Markdown",
+                f"⚠️ Підручник «{title}» не мав файлу і був автоматично видалений з бібліотеки."
             )
     except Exception as e:
-        logger.error(f"Не вдалося надіслати книгу «{title}»: {e}")
-        if ext_link:
-            kb = InlineKeyboardMarkup([[InlineKeyboardButton("🔗 Відкрити посилання", url=ext_link)]])
-            await update.effective_message.reply_text(
-                f"⚠️ Файл «{title}» не вдалося надіслати напряму. Спробуйте відкрити за посиланням:",
-                reply_markup=kb,
-            )
-        else:
-            await update.effective_message.reply_text(
-                f"⚠️ Підручник «{title}» наразі не відкривається (можливо, файл пошкоджений або завеликий для Telegram)."
-            )
+        logger.error(f"Помилка надсилання «{title}», видаляємо з бази: {e}")
+        await auto_remove_broken_book(book)
+        await update.effective_message.reply_text(
+            f"⚠️ Підручник «{title}» не відкривається (файл пошкоджений або завеликий для Telegram) і був автоматично видалений."
+        )
 
 
 async def show_books_for_topic(
@@ -280,13 +284,11 @@ def get_main_menu(user_id: int):
     return ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
 
 
-def get_categories_keyboard(include_main_menu: bool = False):
+def get_categories_keyboard():
     keyboard = []
     for cat in CATEGORIES.keys():
         keyboard.append([KeyboardButton(cat)])
     keyboard.append([KeyboardButton(BACK_BTN)])
-    if include_main_menu:
-        keyboard.append([KeyboardButton(MAIN_MENU_BTN)])
     return ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
 
 
@@ -454,7 +456,7 @@ async def text_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await send_nav_message(
             update,
             context,
-            "Будь ласка, надішліть **PDF-файл** підручника, який хочете додати:",
+            "Будь ласка, надішліть **PDF-файл** (до 50 МБ), який хочете додати:",
             reply_markup=get_main_menu(user.id),
         )
     elif text == "🗑 Видалити підручник" and user.id == ADMIN_ID:
@@ -650,6 +652,16 @@ async def text_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
     document = update.message.document
     if not document:
+        return
+
+    if document.file_size and document.file_size > MAX_TELEGRAM_FILE_SIZE:
+        await send_nav_message(
+            update,
+            context,
+            "⚠️ Цей файл завеликий для Telegram (понад 50 МБ), тому він не прикріплений до бібліотеки.",
+            reply_markup=get_main_menu(update.effective_user.id),
+            delete_user_msg=False,
+        )
         return
 
     context.user_data["file_id"] = document.file_id
