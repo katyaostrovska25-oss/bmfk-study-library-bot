@@ -197,13 +197,45 @@ async def save_books_to_github(books: list, commit_message: str):
     return False
 
 
+# --- ПЕРЕВІРКА НА ДУБЛІКАТИ ДОКУМЕНТА ---
+
+def find_duplicate_book(books: list, file_unique_id: str = None, file_id: str = None):
+    for b in books:
+        existing_uid = b.get("file_unique_id")
+        existing_fid = b.get("file_id")
+        if file_unique_id and existing_uid and file_unique_id == existing_uid:
+            return b
+        if file_id and existing_fid and file_id == existing_fid:
+            return b
+    return None
+
+
+def deduplicate_books(books: list) -> list:
+    seen_keys = set()
+    unique = []
+    for b in books:
+        uid = b.get("file_unique_id")
+        fid = b.get("file_id")
+        key = ("uid", uid) if uid else (("fid", fid) if fid else None)
+        if key:
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+        unique.append(b)
+    return unique
+
+
 async def auto_remove_broken_book(book: dict):
     title = book.get("title", "Без назви")
     file_id = book.get("file_id")
+    file_unique_id = book.get("file_unique_id")
     books = await load_books_from_github()
     updated = [
         b for b in books
-        if not (b.get("title") == title and b.get("file_id") == file_id)
+        if not (
+            (file_unique_id and b.get("file_unique_id") == file_unique_id)
+            or (file_id and b.get("file_id") == file_id and b.get("title") == title)
+        )
     ]
     if len(updated) != len(books):
         await save_books_to_github(updated, f"Auto-remove broken book: {title}")
@@ -235,11 +267,8 @@ async def send_book_item(update: Update, book: dict, discipline_fallback: str = 
         )
 
 
-def get_after_books_keyboard(category: str, from_subdiscipline: bool):
-    if from_subdiscipline:
-        context_state = "viewing_subdiscipline_books"
-    else:
-        context_state = "viewing_discipline_books"
+def get_after_books_keyboard(from_subdiscipline: bool):
+    context_state = "viewing_subdiscipline_books" if from_subdiscipline else "viewing_discipline_books"
     return context_state, ReplyKeyboardMarkup(
         [
             [KeyboardButton(BACK_BTN)],
@@ -259,14 +288,14 @@ async def show_books_for_topic(
 ):
     label = display_label or topic_name
     books = await load_books_from_github()
-    filtered_books = [
+    filtered_books = deduplicate_books([
         b for b in books
         if b.get("category") == category
         and b.get("discipline") == topic_name
         and b.get("approved", True)
-    ]
+    ])
 
-    next_state, after_kb = get_after_books_keyboard(category, from_subdiscipline)
+    next_state, after_kb = get_after_books_keyboard(from_subdiscipline)
     context.user_data["nav_state"] = next_state
 
     await cleanup_nav_messages(update, context, delete_user_msg=True)
@@ -711,7 +740,22 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
+    books = await load_books_from_github()
+    duplicate = find_duplicate_book(books, file_unique_id=document.file_unique_id, file_id=document.file_id)
+    if duplicate:
+        dup_title = duplicate.get("title", "Без назви")
+        dup_disc = duplicate.get("discipline", "не вказано")
+        await send_nav_message(
+            update,
+            context,
+            f"ℹ️ Цей файл уже є в бібліотеці як **«{dup_title}»** ({dup_disc}), тому дублікат не додано.",
+            reply_markup=get_main_menu(update.effective_user.id),
+            delete_user_msg=False,
+        )
+        return
+
     context.user_data["file_id"] = document.file_id
+    context.user_data["file_unique_id"] = document.file_unique_id
     context.user_data["default_title"] = document.file_name or "Без назви"
     context.user_data["upload_state"] = "waiting_for_category_upload"
 
@@ -727,6 +771,7 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def finalize_book_upload(update: Update, context: ContextTypes.DEFAULT_TYPE, text: str):
     user = update.effective_user
     file_id = context.user_data.get("file_id")
+    file_unique_id = context.user_data.get("file_unique_id")
     category = context.user_data.get("upload_category")
     discipline = context.user_data.get("upload_discipline")
 
@@ -735,6 +780,24 @@ async def finalize_book_upload(update: Update, context: ContextTypes.DEFAULT_TYP
     else:
         title = text
 
+    books = await load_books_from_github()
+    duplicate = find_duplicate_book(books, file_unique_id=file_unique_id, file_id=file_id)
+
+    last_bot_msg_id = context.user_data.get("last_bot_msg_id")
+    context.user_data.clear()
+    if last_bot_msg_id:
+        context.user_data["last_bot_msg_id"] = last_bot_msg_id
+
+    if duplicate:
+        dup_title = duplicate.get("title", "Без назви")
+        await send_nav_message(
+            update,
+            context,
+            f"ℹ️ Такий документ уже додано до бібліотеки (**«{dup_title}»**), повторний запис не створено.",
+            reply_markup=get_main_menu(user.id),
+        )
+        return
+
     is_admin = (user.id == ADMIN_ID)
 
     new_book = {
@@ -742,20 +805,15 @@ async def finalize_book_upload(update: Update, context: ContextTypes.DEFAULT_TYP
         "category": category,
         "discipline": discipline,
         "file_id": file_id,
+        "file_unique_id": file_unique_id,
         "external_link": None,
         "approved": is_admin,
         "submitted_by": user.full_name,
     }
 
-    books = await load_books_from_github()
     books.append(new_book)
     book_idx = len(books) - 1
     await save_books_to_github(books, f"Add book: {title} ({discipline})")
-
-    last_bot_msg_id = context.user_data.get("last_bot_msg_id")
-    context.user_data.clear()
-    if last_bot_msg_id:
-        context.user_data["last_bot_msg_id"] = last_bot_msg_id
 
     if is_admin:
         await send_nav_message(
@@ -836,7 +894,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def perform_search(update: Update, context: ContextTypes.DEFAULT_TYPE, keyword: str):
     books = await load_books_from_github()
     keyword_lower = keyword.lower()
-    results = [
+    results = deduplicate_books([
         b for b in books
         if (
             keyword_lower in b.get("title", "").lower()
@@ -844,7 +902,7 @@ async def perform_search(update: Update, context: ContextTypes.DEFAULT_TYPE, key
             or keyword_lower in b.get("category", "").lower()
         )
         and b.get("approved", True)
-    ]
+    ])
 
     await cleanup_nav_messages(update, context, delete_user_msg=True)
 
