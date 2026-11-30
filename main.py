@@ -36,6 +36,9 @@ GITHUB_TOKEN = os.getenv("GITHUB_TOKEN")
 GITHUB_REPO = os.getenv("GITHUB_REPO")
 GITHUB_BRANCH = os.getenv("GITHUB_BRANCH", "main")
 
+BACK_BTN = "🔙 Назад"
+MAIN_MENU_BTN = "🏠 Головне меню"
+
 # Структура категорій та дисциплін
 CATEGORIES = {
     "Гуманітарні та соціально-економічні дисципліни": [
@@ -228,7 +231,13 @@ async def send_book_item(update: Update, book: dict, discipline_fallback: str = 
             )
 
 
-async def show_books_for_topic(update: Update, context: ContextTypes.DEFAULT_TYPE, category: str, topic_name: str, display_label: str = None):
+async def show_books_for_topic(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    category: str,
+    topic_name: str,
+    display_label: str = None,
+):
     user = update.effective_user
     label = display_label or topic_name
     books = await load_books_from_github()
@@ -271,11 +280,13 @@ def get_main_menu(user_id: int):
     return ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
 
 
-def get_categories_keyboard():
+def get_categories_keyboard(include_main_menu: bool = False):
     keyboard = []
     for cat in CATEGORIES.keys():
         keyboard.append([KeyboardButton(cat)])
-    keyboard.append([KeyboardButton("🔙 Назад у головне меню")])
+    keyboard.append([KeyboardButton(BACK_BTN)])
+    if include_main_menu:
+        keyboard.append([KeyboardButton(MAIN_MENU_BTN)])
     return ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
 
 
@@ -284,7 +295,7 @@ def get_disciplines_keyboard(category_name: str):
     keyboard = []
     for disc in disciplines:
         keyboard.append([KeyboardButton(disc)])
-    keyboard.append([KeyboardButton("🔙 Назад до категорій")])
+    keyboard.append([KeyboardButton(BACK_BTN)])
     return ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
 
 
@@ -293,8 +304,7 @@ def get_subdisciplines_keyboard(category_name: str, discipline_name: str):
     keyboard = []
     for sub in subs:
         keyboard.append([KeyboardButton(sub)])
-    keyboard.append([KeyboardButton("🔙 Назад до дисциплін")])
-    keyboard.append([KeyboardButton("🔙 Назад до категорій")])
+    keyboard.append([KeyboardButton(BACK_BTN)])
     return ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
 
 
@@ -357,11 +367,66 @@ async def show_books_for_deletion(update: Update, context: ContextTypes.DEFAULT_
         )
 
 
+async def handle_step_back(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    ud = context.user_data
+
+    # Видалення: з підрозділу -> у дисципліни; з дисциплін -> у категорії; з категорій -> в адмін-панель
+    if ud.get("delete_state") == "choosing_subdiscipline":
+        cat = ud.get("delete_category")
+        ud.pop("delete_discipline", None)
+        ud["delete_state"] = "choosing_discipline"
+        await send_nav_message(update, context, f"🗑 Категорія: **{cat}**\nОберіть дисципліну:", reply_markup=get_disciplines_keyboard(cat))
+        return
+    if ud.get("delete_state") == "choosing_discipline":
+        ud.pop("delete_category", None)
+        ud["delete_state"] = "choosing_category"
+        await send_nav_message(update, context, "🗑 **Видалення підручника**\nОберіть категорію:", reply_markup=get_categories_keyboard())
+        return
+    if ud.get("delete_state") == "choosing_category":
+        ud.pop("delete_state", None)
+        await show_admin_panel(update, context)
+        return
+
+    # Завантаження: з підрозділу -> у дисципліни; з дисциплін -> у категорії; з категорій -> у головне меню
+    if ud.get("upload_state") == "waiting_for_subdiscipline_upload":
+        cat = ud.get("upload_category")
+        ud.pop("upload_discipline", None)
+        ud["upload_state"] = "waiting_for_discipline_upload"
+        await send_nav_message(update, context, f"Категорія: **{cat}**\nОберіть дисципліну:", reply_markup=get_disciplines_keyboard(cat))
+        return
+    if ud.get("upload_state") == "waiting_for_discipline_upload":
+        ud.pop("upload_category", None)
+        ud["upload_state"] = "waiting_for_category_upload"
+        await send_nav_message(update, context, "📄 Оберіть категорію для файлу:", reply_markup=get_categories_keyboard())
+        return
+    if ud.get("upload_state") == "waiting_for_category_upload":
+        ud.pop("upload_state", None)
+        await send_nav_message(update, context, "Головне меню:", reply_markup=get_main_menu(user.id))
+        return
+
+    # Навігація каталогом: з підрозділу -> у дисципліни; з дисциплін -> у категорії; з категорій -> у головне меню
+    if ud.get("nav_state") == "choosing_subdiscipline":
+        cat = ud.get("selected_category")
+        ud.pop("selected_discipline", None)
+        ud["nav_state"] = "choosing_discipline"
+        await send_nav_message(update, context, f"Категорія: **{cat}**\nОберіть дисципліну:", reply_markup=get_disciplines_keyboard(cat))
+        return
+    if ud.get("nav_state") == "choosing_discipline":
+        ud.pop("selected_category", None)
+        ud["nav_state"] = "choosing_category"
+        await send_nav_message(update, context, "Оберіть категорію:", reply_markup=get_categories_keyboard())
+        return
+
+    ud.clear()
+    await send_nav_message(update, context, "Головне меню:", reply_markup=get_main_menu(user.id))
+
+
 async def text_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = update.message.text
     user = update.effective_user
 
-    if text == "🔙 Назад у головне меню":
+    if text == MAIN_MENU_BTN or text == "🔙 Назад у головне меню":
         last_bot_msg_id = context.user_data.get("last_bot_msg_id")
         context.user_data.clear()
         if last_bot_msg_id:
@@ -369,38 +434,8 @@ async def text_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await send_nav_message(update, context, "Головне меню:", reply_markup=get_main_menu(user.id))
         return
 
-    if text == "🔙 Назад до дисциплін":
-        if context.user_data.get("upload_state") == "waiting_for_subdiscipline_upload":
-            cat = context.user_data.get("upload_category")
-            context.user_data.pop("upload_discipline", None)
-            context.user_data["upload_state"] = "waiting_for_discipline_upload"
-            await send_nav_message(update, context, "Оберіть дисципліну:", reply_markup=get_disciplines_keyboard(cat))
-        elif context.user_data.get("delete_state") == "choosing_subdiscipline":
-            cat = context.user_data.get("delete_category")
-            context.user_data.pop("delete_discipline", None)
-            context.user_data["delete_state"] = "choosing_discipline"
-            await send_nav_message(update, context, "🗑 Оберіть дисципліну:", reply_markup=get_disciplines_keyboard(cat))
-        else:
-            cat = context.user_data.get("selected_category")
-            context.user_data.pop("selected_discipline", None)
-            context.user_data["nav_state"] = "choosing_discipline"
-            await send_nav_message(update, context, "Оберіть дисципліну:", reply_markup=get_disciplines_keyboard(cat))
-        return
-
-    if text == "🔙 Назад до категорій":
-        if context.user_data.get("upload_state") in ("waiting_for_discipline_upload", "waiting_for_subdiscipline_upload"):
-            context.user_data.pop("upload_discipline", None)
-            context.user_data["upload_state"] = "waiting_for_category_upload"
-            await send_nav_message(update, context, "Оберіть категорію для файлу:", reply_markup=get_categories_keyboard())
-        elif context.user_data.get("delete_state") in ("choosing_discipline", "choosing_subdiscipline"):
-            context.user_data.pop("delete_discipline", None)
-            context.user_data["delete_state"] = "choosing_category"
-            await send_nav_message(update, context, "🗑 Оберіть категорію для видалення підручника:", reply_markup=get_categories_keyboard())
-        else:
-            context.user_data.pop("selected_category", None)
-            context.user_data.pop("selected_discipline", None)
-            context.user_data["nav_state"] = "choosing_category"
-            await send_nav_message(update, context, "Оберіть категорію:", reply_markup=get_categories_keyboard())
+    if text == BACK_BTN or text in ("🔙 Назад до дисциплін", "🔙 Назад до категорій"):
+        await handle_step_back(update, context)
         return
 
     if text == "📚 Підручники":
@@ -777,7 +812,7 @@ async def perform_search(update: Update, context: ContextTypes.DEFAULT_TYPE, key
 async def show_admin_panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
     keyboard = [
         [KeyboardButton("⚙️ Додати підручник"), KeyboardButton("🗑 Видалити підручник")],
-        [KeyboardButton("🔙 Назад у головне меню")],
+        [KeyboardButton(BACK_BTN)],
     ]
     await send_nav_message(
         update,
