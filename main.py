@@ -42,22 +42,12 @@ CATEGORIES = {
         "Історія медицини та медсестринства",
         "Історія та культура України",
         "Українська мова за професійним спрямуванням",
-        "📚 Інші підручники",
     ],
-    "Загальні навчальні та освітні дисципліни": [
+    "Загальноосвітні дисципліни": [
         "Англійська мова",
         "Захист України",
         "Хімія",
-        "📚 Інші підручники",
-    ],
-    "Клінічні дисципліни": [
-        "Акушерство і гінекологія",
-        "Лікувальна справа",
-        "Медико-соціальна реабілітація",
-        "Неврологія",
-        "Педіатрія",
-        "Психіатрія",
-        "📚 Інші підручники",
+        "Інші підручники",
     ],
     "Клінічні дисципліни — лікувальна справа": [
         "Акушерство і гінекологія",
@@ -68,7 +58,7 @@ CATEGORIES = {
         "Основи медсестринства. Догляд за хворими",
         "Педіатрія",
         "Психіатрія",
-        "📚 Інші підручники",
+        "Інші підручники з цієї спеціальності",
     ],
     "Клінічні дисципліни — сестринська справа": [
         "Акушерство і гінекологія",
@@ -80,7 +70,15 @@ CATEGORIES = {
         "Медсестринство в педіатрії",
         "Основи медсестринства. Догляд за хворими",
         "Психіатрія",
-        "📚 Інші підручники",
+        "Інші підручники з цієї спеціальності",
+    ],
+    "Природничо-наукові дисципліни — лікувальна справа та сестринська справа": [
+        "Анатомія і фізіологія людини",
+        "Медична хімія",
+        "Мікробіологія з вірусологією та основами імунології",
+        "Нутриціологія",
+        "Основи психології міжособового спілкування",
+        "Інші підручники з цієї спеціальності",
     ],
     "Природничо-наукові дисципліни — лікувальна справа": [
         "Анатомія і фізіологія людини",
@@ -88,15 +86,56 @@ CATEGORIES = {
         "Мікробіологія з вірусологією та основами імунології",
         "Нутриціологія",
         "Основи психології міжособового спілкування",
-        "📚 Інші підручники",
+        "Інші підручники з цієї спеціальності",
     ],
     "Природничо-наукові дисципліни — фармація": [
         "Техніка лабораторних робіт",
         "Технологія ліків",
         "Фармацевтична хімія",
-        "📚 Інші підручники",
+        "Інші підручники з цієї спеціальності",
     ],
 }
+
+
+# --- БЕЗПЕЧНЕ ОЧИЩЕННЯ СЛУЖБОВИХ ПОВІДОМЛЕНЬ БОТА ---
+
+async def safe_delete_message(bot, chat_id: int, message_id: int):
+    if not message_id:
+        return
+    try:
+        await bot.delete_message(chat_id=chat_id, message_id=message_id)
+    except Exception:
+        # Ігноруємо помилки видалення (наприклад, якщо повідомлення вже видалене або занадто старе), щоб бот не зупинявся
+        pass
+
+
+async def cleanup_nav_messages(update: Update, context: ContextTypes.DEFAULT_TYPE, delete_user_msg: bool = False):
+    chat_id = update.effective_chat.id
+    bot = context.bot
+
+    last_bot_msg_id = context.user_data.pop("last_bot_msg_id", None)
+    await safe_delete_message(bot, chat_id, last_bot_msg_id)
+
+    if delete_user_msg and update.message:
+        await safe_delete_message(bot, chat_id, update.message.message_id)
+
+
+async def send_nav_message(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    text: str,
+    reply_markup=None,
+    parse_mode: str = "Markdown",
+    delete_user_msg: bool = True,
+):
+    await cleanup_nav_messages(update, context, delete_user_msg=delete_user_msg)
+    sent = await update.effective_message.reply_text(
+        text=text,
+        reply_markup=reply_markup,
+        parse_mode=parse_mode,
+    )
+    context.user_data["last_bot_msg_id"] = sent.message_id
+    return sent
 
 
 # --- РОБОТА З GITHUB API ---
@@ -167,16 +206,16 @@ async def send_book_item(update: Update, book: dict, discipline_fallback: str = 
     msg_text = f"📖 **{title}**\nДисципліна: {disc}"
     try:
         if file_id:
-            await update.message.reply_document(
+            await update.effective_message.reply_document(
                 document=file_id,
                 caption=msg_text,
                 parse_mode="Markdown",
             )
         elif ext_link:
             kb = InlineKeyboardMarkup([[InlineKeyboardButton("🔗 Відкрити посилання", url=ext_link)]])
-            await update.message.reply_text(msg_text, reply_markup=kb, parse_mode="Markdown")
+            await update.effective_message.reply_text(msg_text, reply_markup=kb, parse_mode="Markdown")
         else:
-            await update.message.reply_text(
+            await update.effective_message.reply_text(
                 f"⚠️ У матеріалу «{title}» немає файлу або посилання.",
                 parse_mode="Markdown",
             )
@@ -184,12 +223,12 @@ async def send_book_item(update: Update, book: dict, discipline_fallback: str = 
         logger.error(f"Не вдалося надіслати книгу «{title}»: {e}")
         if ext_link:
             kb = InlineKeyboardMarkup([[InlineKeyboardButton("🔗 Відкрити посилання", url=ext_link)]])
-            await update.message.reply_text(
+            await update.effective_message.reply_text(
                 f"⚠️ Файл «{title}» не вдалося надіслати напряму. Спробуйте відкрити за посиланням:",
                 reply_markup=kb,
             )
         else:
-            await update.message.reply_text(
+            await update.effective_message.reply_text(
                 f"⚠️ Підручник «{title}» наразі не відкривається (можливо, файл пошкоджений або завеликий для Telegram)."
             )
 
@@ -233,7 +272,7 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "Тут можна переглядати навчальні матеріали, шукати підручники та пропонувати власні файли.\n\n"
         "Оберіть потрібний розділ:"
     )
-    await update.message.reply_text(text, reply_markup=get_main_menu(user.id))
+    await send_nav_message(update, context, text, reply_markup=get_main_menu(user.id), delete_user_msg=False)
 
 
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -243,7 +282,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "• **🔎 Пошук матеріалів** — пошук за назвою або ключовим словом.\n"
         "• **📤 Запропонувати файл** — надіслати новий матеріал на перевірку адміністратору."
     )
-    await update.message.reply_text(text, parse_mode="Markdown")
+    await send_nav_message(update, context, text, delete_user_msg=False)
 
 
 async def text_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -251,34 +290,40 @@ async def text_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
 
     if text == "🔙 Назад у головне меню":
+        last_bot_msg_id = context.user_data.get("last_bot_msg_id")
         context.user_data.clear()
-        await update.message.reply_text("Головне меню:", reply_markup=get_main_menu(user.id))
+        if last_bot_msg_id:
+            context.user_data["last_bot_msg_id"] = last_bot_msg_id
+        await send_nav_message(update, context, "Головне меню:", reply_markup=get_main_menu(user.id))
         return
 
     if text == "🔙 Назад до категорій":
         if context.user_data.get("upload_state") == "waiting_for_discipline_upload":
             context.user_data["upload_state"] = "waiting_for_category_upload"
-            await update.message.reply_text("Оберіть категорію для файлу:", reply_markup=get_categories_keyboard())
+            await send_nav_message(update, context, "Оберіть категорію для файлу:", reply_markup=get_categories_keyboard())
         else:
             context.user_data.pop("selected_category", None)
             context.user_data["nav_state"] = "choosing_category"
-            await update.message.reply_text("Оберіть категорію:", reply_markup=get_categories_keyboard())
+            await send_nav_message(update, context, "Оберіть категорію:", reply_markup=get_categories_keyboard())
         return
 
     if text == "📚 Підручники":
         context.user_data["nav_state"] = "choosing_category"
-        await update.message.reply_text("Оберіть категорію:", reply_markup=get_categories_keyboard())
+        await send_nav_message(update, context, "Оберіть категорію:", reply_markup=get_categories_keyboard())
     elif text == "🔎 Пошук матеріалів":
         context.user_data["waiting_for_search"] = True
-        await update.message.reply_text(
+        await send_nav_message(
+            update,
+            context,
             "Введіть назву підручника, дисципліни або ключове слово для пошуку:",
             reply_markup=get_main_menu(user.id),
         )
     elif text == "📤 Запропонувати файл" or text == "⚙️ Додати підручник":
         context.user_data["upload_state"] = "waiting_for_file"
-        await update.message.reply_text(
+        await send_nav_message(
+            update,
+            context,
             "Будь ласка, надішліть **PDF-файл** підручника, який хочете додати:",
-            parse_mode="Markdown",
             reply_markup=get_main_menu(user.id),
         )
     elif text == "⚙️ Адмін-панель" and user.id == ADMIN_ID:
@@ -290,27 +335,31 @@ async def text_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if text in CATEGORIES:
             context.user_data["upload_category"] = text
             context.user_data["upload_state"] = "waiting_for_discipline_upload"
-            await update.message.reply_text(
-                f"Категорія: **{text}**\nТепер оберіть дисципліну (або «📚 Інші підручники»):",
+            await send_nav_message(
+                update,
+                context,
+                f"Категорія: **{text}**\nТепер оберіть дисципліну:",
                 reply_markup=get_disciplines_keyboard(text),
-                parse_mode="Markdown",
             )
         else:
-            await update.message.reply_text("Будь ласка, оберіть категорію з кнопок нижче.", reply_markup=get_categories_keyboard())
+            await send_nav_message(update, context, "Будь ласка, оберіть категорію з кнопок нижче.", reply_markup=get_categories_keyboard())
     elif context.user_data.get("upload_state") == "waiting_for_discipline_upload":
         selected_cat = context.user_data.get("upload_category")
         if selected_cat and text in CATEGORIES.get(selected_cat, []):
             context.user_data["upload_discipline"] = text
             context.user_data["upload_state"] = "waiting_for_title"
             default_name = context.user_data.get("default_title", "Підручник")
-            await update.message.reply_text(
+            await send_nav_message(
+                update,
+                context,
                 f"Дисципліна: **{text}**\n\n"
                 f"Введіть **назву підручника** текстом (або надішліть крапку `.`, щоб використати назву файлу: *{default_name}*):",
                 reply_markup=get_main_menu(user.id),
-                parse_mode="Markdown",
             )
         else:
-            await update.message.reply_text(
+            await send_nav_message(
+                update,
+                context,
                 "Будь ласка, оберіть дисципліну з кнопок нижче.",
                 reply_markup=get_disciplines_keyboard(selected_cat),
             )
@@ -320,13 +369,14 @@ async def text_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if text in CATEGORIES:
             context.user_data["selected_category"] = text
             context.user_data["nav_state"] = "choosing_discipline"
-            await update.message.reply_text(
+            await send_nav_message(
+                update,
+                context,
                 f"Категорія: **{text}**\nОберіть дисципліну:",
                 reply_markup=get_disciplines_keyboard(text),
-                parse_mode="Markdown",
             )
         else:
-            await update.message.reply_text("Будь ласка, оберіть категорію за допомогою кнопок нижче.", reply_markup=get_categories_keyboard())
+            await send_nav_message(update, context, "Будь ласка, оберіть категорію за допомогою кнопок нижче.", reply_markup=get_categories_keyboard())
     elif context.user_data.get("nav_state") == "choosing_discipline":
         selected_cat = context.user_data.get("selected_category")
         if selected_cat and text in CATEGORIES.get(selected_cat, []):
@@ -339,14 +389,18 @@ async def text_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 and b.get("approved", True)
             ]
 
+            await cleanup_nav_messages(update, context, delete_user_msg=True)
+
             if not filtered_books:
-                await update.message.reply_text(
+                await send_nav_message(
+                    update,
+                    context,
                     f"Дисципліна: **{text}**\n\nНаразі тут немає завантажених підручників.",
                     reply_markup=get_main_menu(user.id),
-                    parse_mode="Markdown",
+                    delete_user_msg=False,
                 )
             else:
-                await update.message.reply_text(
+                await update.effective_message.reply_text(
                     f"Дисципліна: **{text}**\nЗнайдено матеріалів: {len(filtered_books)}",
                     reply_markup=get_main_menu(user.id),
                     parse_mode="Markdown",
@@ -354,12 +408,14 @@ async def text_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 for book in filtered_books:
                     await send_book_item(update, book, text)
         else:
-            await update.message.reply_text(
+            await send_nav_message(
+                update,
+                context,
                 "Будь ласка, оберіть дисципліну з кнопок нижче.",
                 reply_markup=get_disciplines_keyboard(selected_cat),
             )
     else:
-        await update.message.reply_text("Скористайтеся кнопками меню нижче 👇", reply_markup=get_main_menu(user.id))
+        await send_nav_message(update, context, "Скористайтеся кнопками меню нижче 👇", reply_markup=get_main_menu(user.id))
 
 
 async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -371,9 +427,12 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data["default_title"] = document.file_name or "Без назви"
     context.user_data["upload_state"] = "waiting_for_category_upload"
 
-    await update.message.reply_text(
+    await send_nav_message(
+        update,
+        context,
         "📄 Файл отримано! Тепер оберіть категорію для цього файлу:",
         reply_markup=get_categories_keyboard(),
+        delete_user_msg=False,
     )
 
 
@@ -405,22 +464,25 @@ async def finalize_book_upload(update: Update, context: ContextTypes.DEFAULT_TYP
     book_idx = len(books) - 1
     await save_books_to_github(books, f"Add book: {title} ({discipline})")
 
-    context.user_data.pop("upload_state", None)
-    context.user_data.pop("file_id", None)
-    context.user_data.pop("upload_category", None)
-    context.user_data.pop("upload_discipline", None)
+    last_bot_msg_id = context.user_data.get("last_bot_msg_id")
+    context.user_data.clear()
+    if last_bot_msg_id:
+        context.user_data["last_bot_msg_id"] = last_bot_msg_id
 
     if is_admin:
-        await update.message.reply_text(
+        await send_nav_message(
+            update,
+            context,
             f"✅ Підручник успішно додано!\n\n"
             f"📚 Назва: **{title}**\n"
             f"📂 Категорія: {category}\n"
             f"📖 Дисципліна: {discipline}",
             reply_markup=get_main_menu(user.id),
-            parse_mode="Markdown",
         )
     else:
-        await update.message.reply_text(
+        await send_nav_message(
+            update,
+            context,
             "Дякуємо! Ваша пропозиція надіслана адміністратору на перевірку.",
             reply_markup=get_main_menu(user.id),
         )
@@ -480,14 +542,19 @@ async def perform_search(update: Update, context: ContextTypes.DEFAULT_TYPE, key
         and b.get("approved", True)
     ]
 
+    await cleanup_nav_messages(update, context, delete_user_msg=True)
+
     if not results:
-        await update.message.reply_text(
+        await send_nav_message(
+            update,
+            context,
             f"За запитом «{keyword}» нічого не знайдено.",
             reply_markup=get_main_menu(update.effective_user.id),
+            delete_user_msg=False,
         )
         return
 
-    await update.message.reply_text(
+    await update.effective_message.reply_text(
         f"Результати пошуку за запитом «{keyword}» (знайдено: {len(results)}):",
         reply_markup=get_main_menu(update.effective_user.id),
     )
@@ -501,10 +568,11 @@ async def show_admin_panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
     keyboard = [
         [KeyboardButton("⚙️ Додати підручник"), KeyboardButton("🔙 Назад у головне меню")],
     ]
-    await update.message.reply_text(
+    await send_nav_message(
+        update,
+        context,
         "⚙️ **Панель адміністратора:**\nОберіть дію:",
         reply_markup=ReplyKeyboardMarkup(keyboard, resize_keyboard=True),
-        parse_mode="Markdown",
     )
 
 
