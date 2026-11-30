@@ -36,10 +36,11 @@ GITHUB_TOKEN = os.getenv("GITHUB_TOKEN")
 GITHUB_REPO = os.getenv("GITHUB_REPO")
 GITHUB_BRANCH = os.getenv("GITHUB_BRANCH", "main")
 
-# Оновлена структура категорій та дисциплін
+# Структура категорій та дисциплін
 CATEGORIES = {
     "Гуманітарні та соціально-економічні дисципліни": [
-        "Історія медицини та медсестринства",
+        "Іноземна мова за професійним спрямуванням",
+        "Історія медицини та медсестринство",
         "Історія та культура України",
         "Українська мова за професійним спрямуванням",
     ],
@@ -51,13 +52,8 @@ CATEGORIES = {
     ],
     "Клінічні дисципліни — лікувальна справа": [
         "Акушерство і гінекологія",
-        "Лікувальна справа",
-        "Медико-соціальна реабілітація",
         "Медична та соціальна реабілітація",
         "Неврологія",
-        "Основи медсестринства. Догляд за хворими",
-        "Педіатрія",
-        "Психіатрія",
         "Інші підручники з цієї спеціальності",
     ],
     "Клінічні дисципліни — сестринська справа": [
@@ -85,6 +81,14 @@ CATEGORIES = {
         "Технологія ліків",
         "Фармацевтична хімія",
         "Інші підручники з цієї спеціальності",
+    ],
+}
+
+# Вкладені папки/розділи всередині конкретних дисциплін
+SUBDISCIPLINES = {
+    ("Гуманітарні та соціально-економічні дисципліни", "Іноземна мова за професійним спрямуванням"): [
+        "Іноземна мова за професійним спрямуванням",
+        "Додаткова література",
     ],
 }
 
@@ -224,6 +228,37 @@ async def send_book_item(update: Update, book: dict, discipline_fallback: str = 
             )
 
 
+async def show_books_for_topic(update: Update, context: ContextTypes.DEFAULT_TYPE, category: str, topic_name: str, display_label: str = None):
+    user = update.effective_user
+    label = display_label or topic_name
+    books = await load_books_from_github()
+    filtered_books = [
+        b for b in books
+        if b.get("category") == category
+        and b.get("discipline") == topic_name
+        and b.get("approved", True)
+    ]
+
+    await cleanup_nav_messages(update, context, delete_user_msg=True)
+
+    if not filtered_books:
+        await send_nav_message(
+            update,
+            context,
+            f"Розділ: **{label}**\n\nНаразі тут немає завантажених підручників.",
+            reply_markup=get_main_menu(user.id),
+            delete_user_msg=False,
+        )
+    else:
+        await update.effective_message.reply_text(
+            f"Розділ: **{label}**\nЗнайдено матеріалів: {len(filtered_books)}",
+            reply_markup=get_main_menu(user.id),
+            parse_mode="Markdown",
+        )
+        for book in filtered_books:
+            await send_book_item(update, book, label)
+
+
 # --- КЛАВІАТУРИ ---
 
 def get_main_menu(user_id: int):
@@ -249,6 +284,16 @@ def get_disciplines_keyboard(category_name: str):
     keyboard = []
     for disc in disciplines:
         keyboard.append([KeyboardButton(disc)])
+    keyboard.append([KeyboardButton("🔙 Назад до категорій")])
+    return ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
+
+
+def get_subdisciplines_keyboard(category_name: str, discipline_name: str):
+    subs = SUBDISCIPLINES.get((category_name, discipline_name), [])
+    keyboard = []
+    for sub in subs:
+        keyboard.append([KeyboardButton(sub)])
+    keyboard.append([KeyboardButton("🔙 Назад до дисциплін")])
     keyboard.append([KeyboardButton("🔙 Назад до категорій")])
     return ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
 
@@ -287,14 +332,14 @@ async def show_books_for_deletion(update: Update, context: ContextTypes.DEFAULT_
         await send_nav_message(
             update,
             context,
-            f"У дисципліні **{discipline}** немає підручників для видалення.",
+            f"У розділі **{discipline}** немає підручників для видалення.",
             reply_markup=get_main_menu(update.effective_user.id),
         )
         return
 
     await cleanup_nav_messages(update, context, delete_user_msg=True)
     await update.effective_message.reply_text(
-        f"🗑 **Видалення підручників**\nКатегорія: {category}\nДисципліна: {discipline}\n\nОберіть підручник, який потрібно видалити:",
+        f"🗑 **Видалення підручників**\nКатегорія: {category}\nРозділ: {discipline}\n\nОберіть підручник, який потрібно видалити:",
         reply_markup=get_main_menu(update.effective_user.id),
         parse_mode="Markdown",
     )
@@ -324,15 +369,36 @@ async def text_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await send_nav_message(update, context, "Головне меню:", reply_markup=get_main_menu(user.id))
         return
 
+    if text == "🔙 Назад до дисциплін":
+        if context.user_data.get("upload_state") == "waiting_for_subdiscipline_upload":
+            cat = context.user_data.get("upload_category")
+            context.user_data.pop("upload_discipline", None)
+            context.user_data["upload_state"] = "waiting_for_discipline_upload"
+            await send_nav_message(update, context, "Оберіть дисципліну:", reply_markup=get_disciplines_keyboard(cat))
+        elif context.user_data.get("delete_state") == "choosing_subdiscipline":
+            cat = context.user_data.get("delete_category")
+            context.user_data.pop("delete_discipline", None)
+            context.user_data["delete_state"] = "choosing_discipline"
+            await send_nav_message(update, context, "🗑 Оберіть дисципліну:", reply_markup=get_disciplines_keyboard(cat))
+        else:
+            cat = context.user_data.get("selected_category")
+            context.user_data.pop("selected_discipline", None)
+            context.user_data["nav_state"] = "choosing_discipline"
+            await send_nav_message(update, context, "Оберіть дисципліну:", reply_markup=get_disciplines_keyboard(cat))
+        return
+
     if text == "🔙 Назад до категорій":
-        if context.user_data.get("upload_state") == "waiting_for_discipline_upload":
+        if context.user_data.get("upload_state") in ("waiting_for_discipline_upload", "waiting_for_subdiscipline_upload"):
+            context.user_data.pop("upload_discipline", None)
             context.user_data["upload_state"] = "waiting_for_category_upload"
             await send_nav_message(update, context, "Оберіть категорію для файлу:", reply_markup=get_categories_keyboard())
-        elif context.user_data.get("delete_state") == "choosing_discipline":
+        elif context.user_data.get("delete_state") in ("choosing_discipline", "choosing_subdiscipline"):
+            context.user_data.pop("delete_discipline", None)
             context.user_data["delete_state"] = "choosing_category"
             await send_nav_message(update, context, "🗑 Оберіть категорію для видалення підручника:", reply_markup=get_categories_keyboard())
         else:
             context.user_data.pop("selected_category", None)
+            context.user_data.pop("selected_discipline", None)
             context.user_data["nav_state"] = "choosing_category"
             await send_nav_message(update, context, "Оберіть категорію:", reply_markup=get_categories_keyboard())
         return
@@ -366,6 +432,8 @@ async def text_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
     elif text == "⚙️ Адмін-панель" and user.id == ADMIN_ID:
         await show_admin_panel(update, context)
+
+    # --- ВИДАЛЕННЯ (АДМІН) ---
     elif context.user_data.get("delete_state") == "choosing_category" and user.id == ADMIN_ID:
         if text in CATEGORIES:
             context.user_data["delete_category"] = text
@@ -381,9 +449,19 @@ async def text_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif context.user_data.get("delete_state") == "choosing_discipline" and user.id == ADMIN_ID:
         del_cat = context.user_data.get("delete_category")
         if del_cat and text in CATEGORIES.get(del_cat, []):
-            context.user_data.pop("delete_state", None)
-            context.user_data.pop("delete_category", None)
-            await show_books_for_deletion(update, context, del_cat, text)
+            if (del_cat, text) in SUBDISCIPLINES:
+                context.user_data["delete_discipline"] = text
+                context.user_data["delete_state"] = "choosing_subdiscipline"
+                await send_nav_message(
+                    update,
+                    context,
+                    f"🗑 Дисципліна: **{text}**\nОберіть підрозділ:",
+                    reply_markup=get_subdisciplines_keyboard(del_cat, text),
+                )
+            else:
+                context.user_data.pop("delete_state", None)
+                context.user_data.pop("delete_category", None)
+                await show_books_for_deletion(update, context, del_cat, text)
         else:
             await send_nav_message(
                 update,
@@ -391,9 +469,29 @@ async def text_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 "Будь ласка, оберіть дисципліну з кнопок нижче.",
                 reply_markup=get_disciplines_keyboard(del_cat),
             )
+    elif context.user_data.get("delete_state") == "choosing_subdiscipline" and user.id == ADMIN_ID:
+        del_cat = context.user_data.get("delete_category")
+        del_disc = context.user_data.get("delete_discipline")
+        subs = SUBDISCIPLINES.get((del_cat, del_disc), [])
+        if text in subs:
+            context.user_data.pop("delete_state", None)
+            context.user_data.pop("delete_category", None)
+            context.user_data.pop("delete_discipline", None)
+            await show_books_for_deletion(update, context, del_cat, text)
+        else:
+            await send_nav_message(
+                update,
+                context,
+                "Будь ласка, оберіть підрозділ з кнопок нижче.",
+                reply_markup=get_subdisciplines_keyboard(del_cat, del_disc),
+            )
+
+    # --- ПОШУК ---
     elif context.user_data.get("waiting_for_search"):
         context.user_data["waiting_for_search"] = False
         await perform_search(update, context, text)
+
+    # --- ЗАВАНТАЖЕННЯ ФАЙЛУ ---
     elif context.user_data.get("upload_state") == "waiting_for_category_upload":
         if text in CATEGORIES:
             context.user_data["upload_category"] = text
@@ -409,16 +507,26 @@ async def text_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif context.user_data.get("upload_state") == "waiting_for_discipline_upload":
         selected_cat = context.user_data.get("upload_category")
         if selected_cat and text in CATEGORIES.get(selected_cat, []):
-            context.user_data["upload_discipline"] = text
-            context.user_data["upload_state"] = "waiting_for_title"
-            default_name = context.user_data.get("default_title", "Підручник")
-            await send_nav_message(
-                update,
-                context,
-                f"Дисципліна: **{text}**\n\n"
-                f"Введіть **назву підручника** текстом (або надішліть крапку `.`, щоб використати назву файлу: *{default_name}*):",
-                reply_markup=get_main_menu(user.id),
-            )
+            if (selected_cat, text) in SUBDISCIPLINES:
+                context.user_data["upload_discipline"] = text
+                context.user_data["upload_state"] = "waiting_for_subdiscipline_upload"
+                await send_nav_message(
+                    update,
+                    context,
+                    f"Дисципліна: **{text}**\nОберіть підрозділ для файлу:",
+                    reply_markup=get_subdisciplines_keyboard(selected_cat, text),
+                )
+            else:
+                context.user_data["upload_discipline"] = text
+                context.user_data["upload_state"] = "waiting_for_title"
+                default_name = context.user_data.get("default_title", "Підручник")
+                await send_nav_message(
+                    update,
+                    context,
+                    f"Дисципліна: **{text}**\n\n"
+                    f"Введіть **назву підручника** текстом (або надішліть крапку `.`, щоб використати назву файлу: *{default_name}*):",
+                    reply_markup=get_main_menu(user.id),
+                )
         else:
             await send_nav_message(
                 update,
@@ -426,8 +534,32 @@ async def text_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 "Будь ласка, оберіть дисципліну з кнопок нижче.",
                 reply_markup=get_disciplines_keyboard(selected_cat),
             )
+    elif context.user_data.get("upload_state") == "waiting_for_subdiscipline_upload":
+        selected_cat = context.user_data.get("upload_category")
+        selected_disc = context.user_data.get("upload_discipline")
+        subs = SUBDISCIPLINES.get((selected_cat, selected_disc), [])
+        if text in subs:
+            context.user_data["upload_discipline"] = text
+            context.user_data["upload_state"] = "waiting_for_title"
+            default_name = context.user_data.get("default_title", "Підручник")
+            await send_nav_message(
+                update,
+                context,
+                f"Розділ: **{text}**\n\n"
+                f"Введіть **назву підручника** текстом (або надішліть крапку `.`, щоб використати назву файлу: *{default_name}*):",
+                reply_markup=get_main_menu(user.id),
+            )
+        else:
+            await send_nav_message(
+                update,
+                context,
+                "Будь ласка, оберіть підрозділ з кнопок нижче.",
+                reply_markup=get_subdisciplines_keyboard(selected_cat, selected_disc),
+            )
     elif context.user_data.get("upload_state") == "waiting_for_title":
         await finalize_book_upload(update, context, text)
+
+    # --- НАВІГАЦІЯ КАТАЛОГОМ ---
     elif context.user_data.get("nav_state") == "choosing_category":
         if text in CATEGORIES:
             context.user_data["selected_category"] = text
@@ -443,39 +575,38 @@ async def text_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif context.user_data.get("nav_state") == "choosing_discipline":
         selected_cat = context.user_data.get("selected_category")
         if selected_cat and text in CATEGORIES.get(selected_cat, []):
-            context.user_data["nav_state"] = None
-            books = await load_books_from_github()
-            filtered_books = [
-                b for b in books
-                if b.get("category") == selected_cat
-                and b.get("discipline") == text
-                and b.get("approved", True)
-            ]
-
-            await cleanup_nav_messages(update, context, delete_user_msg=True)
-
-            if not filtered_books:
+            if (selected_cat, text) in SUBDISCIPLINES:
+                context.user_data["selected_discipline"] = text
+                context.user_data["nav_state"] = "choosing_subdiscipline"
                 await send_nav_message(
                     update,
                     context,
-                    f"Дисципліна: **{text}**\n\nНаразі тут немає завантажених підручників.",
-                    reply_markup=get_main_menu(user.id),
-                    delete_user_msg=False,
+                    f"Дисципліна: **{text}**\nОберіть потрібний підрозділ:",
+                    reply_markup=get_subdisciplines_keyboard(selected_cat, text),
                 )
             else:
-                await update.effective_message.reply_text(
-                    f"Дисципліна: **{text}**\nЗнайдено матеріалів: {len(filtered_books)}",
-                    reply_markup=get_main_menu(user.id),
-                    parse_mode="Markdown",
-                )
-                for book in filtered_books:
-                    await send_book_item(update, book, text)
+                context.user_data["nav_state"] = None
+                await show_books_for_topic(update, context, selected_cat, text)
         else:
             await send_nav_message(
                 update,
                 context,
                 "Будь ласка, оберіть дисципліну з кнопок нижче.",
                 reply_markup=get_disciplines_keyboard(selected_cat),
+            )
+    elif context.user_data.get("nav_state") == "choosing_subdiscipline":
+        selected_cat = context.user_data.get("selected_category")
+        selected_disc = context.user_data.get("selected_discipline")
+        subs = SUBDISCIPLINES.get((selected_cat, selected_disc), [])
+        if text in subs:
+            context.user_data["nav_state"] = None
+            await show_books_for_topic(update, context, selected_cat, text, display_label=f"{selected_disc} — {text}")
+        else:
+            await send_nav_message(
+                update,
+                context,
+                "Будь ласка, оберіть підрозділ з кнопок нижче.",
+                reply_markup=get_subdisciplines_keyboard(selected_cat, selected_disc),
             )
     else:
         await send_nav_message(update, context, "Скористайтеся кнопками меню нижче 👇", reply_markup=get_main_menu(user.id))
