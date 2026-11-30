@@ -235,14 +235,28 @@ async def send_book_item(update: Update, book: dict, discipline_fallback: str = 
         )
 
 
+def get_after_books_keyboard(category: str, from_subdiscipline: bool):
+    if from_subdiscipline:
+        context_state = "viewing_subdiscipline_books"
+    else:
+        context_state = "viewing_discipline_books"
+    return context_state, ReplyKeyboardMarkup(
+        [
+            [KeyboardButton(BACK_BTN)],
+            [KeyboardButton(MAIN_MENU_BTN)],
+        ],
+        resize_keyboard=True,
+    )
+
+
 async def show_books_for_topic(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
     category: str,
     topic_name: str,
     display_label: str = None,
+    from_subdiscipline: bool = False,
 ):
-    user = update.effective_user
     label = display_label or topic_name
     books = await load_books_from_github()
     filtered_books = [
@@ -252,6 +266,9 @@ async def show_books_for_topic(
         and b.get("approved", True)
     ]
 
+    next_state, after_kb = get_after_books_keyboard(category, from_subdiscipline)
+    context.user_data["nav_state"] = next_state
+
     await cleanup_nav_messages(update, context, delete_user_msg=True)
 
     if not filtered_books:
@@ -259,13 +276,13 @@ async def show_books_for_topic(
             update,
             context,
             f"Розділ: **{label}**\n\nНаразі тут немає завантажених підручників.",
-            reply_markup=get_main_menu(user.id),
+            reply_markup=after_kb,
             delete_user_msg=False,
         )
     else:
         await update.effective_message.reply_text(
             f"Розділ: **{label}**\nЗнайдено матеріалів: {len(filtered_books)}",
-            reply_markup=get_main_menu(user.id),
+            reply_markup=after_kb,
             parse_mode="Markdown",
         )
         for book in filtered_books:
@@ -405,6 +422,31 @@ async def handle_step_back(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if ud.get("upload_state") == "waiting_for_category_upload":
         ud.pop("upload_state", None)
         await send_nav_message(update, context, "Головне меню:", reply_markup=get_main_menu(user.id))
+        return
+
+    # Навігація каталогом після перегляду підручників підрозділу -> назад у підрозділи
+    if ud.get("nav_state") == "viewing_subdiscipline_books":
+        cat = ud.get("selected_category")
+        disc = ud.get("selected_discipline")
+        ud["nav_state"] = "choosing_subdiscipline"
+        await send_nav_message(
+            update,
+            context,
+            f"Дисципліна: **{disc}**\nОберіть потрібний підрозділ:",
+            reply_markup=get_subdisciplines_keyboard(cat, disc),
+        )
+        return
+
+    # Навігація каталогом після перегляду підручників дисципліни -> назад у дисципліни
+    if ud.get("nav_state") == "viewing_discipline_books":
+        cat = ud.get("selected_category")
+        ud["nav_state"] = "choosing_discipline"
+        await send_nav_message(
+            update,
+            context,
+            f"Категорія: **{cat}**\nОберіть дисципліну:",
+            reply_markup=get_disciplines_keyboard(cat),
+        )
         return
 
     # Навігація каталогом: з підрозділу -> у дисципліни; з дисциплін -> у категорії; з категорій -> у головне меню
@@ -622,8 +664,7 @@ async def text_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     reply_markup=get_subdisciplines_keyboard(selected_cat, text),
                 )
             else:
-                context.user_data["nav_state"] = None
-                await show_books_for_topic(update, context, selected_cat, text)
+                await show_books_for_topic(update, context, selected_cat, text, from_subdiscipline=False)
         else:
             await send_nav_message(
                 update,
@@ -636,8 +677,14 @@ async def text_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
         selected_disc = context.user_data.get("selected_discipline")
         subs = SUBDISCIPLINES.get((selected_cat, selected_disc), [])
         if text in subs:
-            context.user_data["nav_state"] = None
-            await show_books_for_topic(update, context, selected_cat, text, display_label=f"{selected_disc} — {text}")
+            await show_books_for_topic(
+                update,
+                context,
+                selected_cat,
+                text,
+                display_label=f"{selected_disc} — {text}",
+                from_subdiscipline=True,
+            )
         else:
             await send_nav_message(
                 update,
