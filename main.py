@@ -241,30 +241,27 @@ async def auto_remove_broken_book(book: dict):
         await save_books_to_github(updated, f"Auto-remove broken book: {title}")
 
 
-async def send_book_item(update: Update, book: dict, discipline_fallback: str = ""):
+async def send_book_item(update: Update, book: dict, discipline_fallback: str = "") -> bool:
     title = book.get("title", "Без назви")
     disc = book.get("discipline") or discipline_fallback
     file_id = book.get("file_id")
 
+    if not file_id:
+        await auto_remove_broken_book(book)
+        return False
+
     msg_text = f"📖 **{title}**\nДисципліна: {disc}"
     try:
-        if file_id:
-            await update.effective_message.reply_document(
-                document=file_id,
-                caption=msg_text,
-                parse_mode="Markdown",
-            )
-        else:
-            await auto_remove_broken_book(book)
-            await update.effective_message.reply_text(
-                f"⚠️ Підручник «{title}» не мав файлу і був автоматично видалений з бібліотеки."
-            )
-    except Exception as e:
-        logger.error(f"Помилка надсилання «{title}», видаляємо з бази: {e}")
-        await auto_remove_broken_book(book)
-        await update.effective_message.reply_text(
-            f"⚠️ Підручник «{title}» не відкривається (файл пошкоджений або завеликий для Telegram) і був автоматично видалений."
+        await update.effective_message.reply_document(
+            document=file_id,
+            caption=msg_text,
+            parse_mode="Markdown",
         )
+        return True
+    except Exception as e:
+        logger.warning(f"Тихе автовидалення проблемного файлу «{title}»: {e}")
+        await auto_remove_broken_book(book)
+        return False
 
 
 def get_after_books_keyboard(from_subdiscipline: bool):
@@ -308,14 +305,28 @@ async def show_books_for_topic(
             reply_markup=after_kb,
             delete_user_msg=False,
         )
-    else:
-        await update.effective_message.reply_text(
-            f"Розділ: **{label}**\nЗнайдено матеріалів: {len(filtered_books)}",
+        return
+
+    sent_count = 0
+    for book in filtered_books:
+        if sent_count == 0:
+            await update.effective_message.reply_text(
+                f"Розділ: **{label}**",
+                reply_markup=after_kb,
+                parse_mode="Markdown",
+            )
+        ok = await send_book_item(update, book, label)
+        if ok:
+            sent_count += 1
+
+    if sent_count == 0:
+        await send_nav_message(
+            update,
+            context,
+            f"Розділ: **{label}**\n\nНаразі тут немає завантажених підручників.",
             reply_markup=after_kb,
-            parse_mode="Markdown",
+            delete_user_msg=False,
         )
-        for book in filtered_books:
-            await send_book_item(update, book, label)
 
 
 # --- КЛАВІАТУРИ ---
@@ -916,12 +927,25 @@ async def perform_search(update: Update, context: ContextTypes.DEFAULT_TYPE, key
         )
         return
 
-    await update.effective_message.reply_text(
-        f"Результати пошуку за запитом «{keyword}» (знайдено: {len(results)}):",
-        reply_markup=get_main_menu(update.effective_user.id),
-    )
+    sent_count = 0
     for book in results:
-        await send_book_item(update, book)
+        if sent_count == 0:
+            await update.effective_message.reply_text(
+                f"Результати пошуку за запитом «{keyword}»:",
+                reply_markup=get_main_menu(update.effective_user.id),
+            )
+        ok = await send_book_item(update, book)
+        if ok:
+            sent_count += 1
+
+    if sent_count == 0:
+        await send_nav_message(
+            update,
+            context,
+            f"За запитом «{keyword}» нічого не знайдено.",
+            reply_markup=get_main_menu(update.effective_user.id),
+            delete_user_msg=False,
+        )
 
 
 # --- АДМІН-ПАНЕЛЬ ---
