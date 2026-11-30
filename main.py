@@ -35,6 +35,7 @@ ADMIN_ID = int(ADMIN_ID_STR) if ADMIN_ID_STR and ADMIN_ID_STR.isdigit() else 0
 GITHUB_TOKEN = os.getenv("GITHUB_TOKEN")
 GITHUB_REPO = os.getenv("GITHUB_REPO")
 GITHUB_BRANCH = os.getenv("GITHUB_BRANCH", "main")
+RENDER_EXTERNAL_URL = os.getenv("RENDER_EXTERNAL_URL", "").strip()
 
 MAX_TELEGRAM_FILE_SIZE = 50 * 1024 * 1024  # 50 МБ
 
@@ -963,7 +964,19 @@ async def show_admin_panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
 
 
-# --- ВЕБСЕРВЕР ДЛЯ RENDER ТА ЗАПУСК ---
+# --- ФОНОВИЙ KEEP-ALIVE ТА ВЕБСЕРВЕР ДЛЯ RENDER ---
+
+async def keep_alive_loop(port: int):
+    target_url = RENDER_EXTERNAL_URL or f"http://127.0.0.1:{port}/"
+    async with aiohttp.ClientSession() as session:
+        while True:
+            await asyncio.sleep(600)  # кожні 10 хвилин
+            try:
+                async with session.get(target_url, timeout=aiohttp.ClientTimeout(total=10)) as resp:
+                    logger.debug(f"Keep-alive ping ({target_url}): {resp.status}")
+            except Exception as e:
+                logger.warning(f"Keep-alive ping не вдався: {e}")
+
 
 async def run_bot_and_server():
     if not BOT_TOKEN:
@@ -980,33 +993,47 @@ async def run_bot_and_server():
     await site.start()
     logger.info(f"Вебсервер запущено на порту {port}")
 
-    while True:
-        application = Application.builder().token(BOT_TOKEN).build()
-        application.add_handler(CommandHandler("start", start_command))
-        application.add_handler(CommandHandler("help", help_command))
-        application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, text_router))
-        application.add_handler(MessageHandler(filters.Document.ALL, handle_document))
-        application.add_handler(CallbackQueryHandler(handle_callback))
+    ping_task = asyncio.create_task(keep_alive_loop(port))
 
-        try:
-            await application.initialize()
-            await application.start()
-            await application.updater.start_polling(drop_pending_updates=True)
-            logger.info("Бот запущено в режимі Polling...")
+    try:
+        while True:
+            application = Application.builder().token(BOT_TOKEN).build()
+            application.add_handler(CommandHandler("start", start_command))
+            application.add_handler(CommandHandler("help", help_command))
+            application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, text_router))
+            application.add_handler(MessageHandler(filters.Document.ALL, handle_document))
+            application.add_handler(CallbackQueryHandler(handle_callback))
 
-            while application.updater.running:
-                await asyncio.sleep(10)
-        except Exception as e:
-            logger.error(f"Збій роботи бота, перезапуск через 5 секунд: {e}")
-            await asyncio.sleep(5)
-        finally:
             try:
-                if application.updater.running:
-                    await application.updater.stop()
-                await application.stop()
-                await application.shutdown()
-            except Exception:
-                pass
+                await application.initialize()
+                await application.start()
+                await application.updater.start_polling(
+                    drop_pending_updates=True,
+                    allowed_updates=Update.ALL_TYPES,
+                )
+                logger.info("Бот запущено в режимі Polling...")
+
+                while application.updater.running:
+                    await asyncio.sleep(10)
+            except Exception as e:
+                err_str = str(e)
+                if "Conflict" in err_str:
+                    logger.warning("Конфлікт сесії Telegram (інший екземпляр ще завершується), чекаємо 15 сек...")
+                    await asyncio.sleep(15)
+                else:
+                    logger.error(f"Збій роботи бота, перезапуск через 5 секунд: {e}")
+                    await asyncio.sleep(5)
+            finally:
+                try:
+                    if application.updater.running:
+                        await application.updater.stop()
+                    await application.stop()
+                    await application.shutdown()
+                except Exception:
+                    pass
+    finally:
+        ping_task.cancel()
+        await runner.cleanup()
 
 
 def main():
