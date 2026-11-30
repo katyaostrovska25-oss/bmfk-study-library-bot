@@ -105,7 +105,6 @@ async def safe_delete_message(bot, chat_id: int, message_id: int):
     try:
         await bot.delete_message(chat_id=chat_id, message_id=message_id)
     except Exception:
-        # Ігноруємо помилки видалення (наприклад, якщо повідомлення вже видалене або занадто старе), щоб бот не зупинявся
         pass
 
 
@@ -285,6 +284,42 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await send_nav_message(update, context, text, delete_user_msg=False)
 
 
+async def show_books_for_deletion(update: Update, context: ContextTypes.DEFAULT_TYPE, category: str, discipline: str):
+    books = await load_books_from_github()
+    matched = [
+        (idx, b) for idx, b in enumerate(books)
+        if b.get("category") == category and b.get("discipline") == discipline
+    ]
+
+    if not matched:
+        await send_nav_message(
+            update,
+            context,
+            f"У дисципліні **{discipline}** немає підручників для видалення.",
+            reply_markup=get_main_menu(update.effective_user.id),
+        )
+        return
+
+    await cleanup_nav_messages(update, context, delete_user_msg=True)
+    await update.effective_message.reply_text(
+        f"🗑 **Видалення підручників**\nКатегорія: {category}\nДисципліна: {discipline}\n\nОберіть підручник, який потрібно видалити:",
+        reply_markup=get_main_menu(update.effective_user.id),
+        parse_mode="Markdown",
+    )
+
+    for idx, book in matched:
+        title = book.get("title", "Без назви")
+        status = "✅ Схвалено" if book.get("approved", True) else "⏳ На перевірці"
+        kb = InlineKeyboardMarkup([
+            [InlineKeyboardButton(f"🗑 Видалити: {title[:40]}", callback_data=f"admin_del_{idx}")]
+        ])
+        await update.effective_message.reply_text(
+            f"📖 **{title}**\nСтатус: {status}",
+            reply_markup=kb,
+            parse_mode="Markdown",
+        )
+
+
 async def text_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = update.message.text
     user = update.effective_user
@@ -301,6 +336,9 @@ async def text_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if context.user_data.get("upload_state") == "waiting_for_discipline_upload":
             context.user_data["upload_state"] = "waiting_for_category_upload"
             await send_nav_message(update, context, "Оберіть категорію для файлу:", reply_markup=get_categories_keyboard())
+        elif context.user_data.get("delete_state") == "choosing_discipline":
+            context.user_data["delete_state"] = "choosing_category"
+            await send_nav_message(update, context, "🗑 Оберіть категорію для видалення підручника:", reply_markup=get_categories_keyboard())
         else:
             context.user_data.pop("selected_category", None)
             context.user_data["nav_state"] = "choosing_category"
@@ -326,8 +364,41 @@ async def text_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "Будь ласка, надішліть **PDF-файл** підручника, який хочете додати:",
             reply_markup=get_main_menu(user.id),
         )
+    elif text == "🗑 Видалити підручник" and user.id == ADMIN_ID:
+        context.user_data["delete_state"] = "choosing_category"
+        await send_nav_message(
+            update,
+            context,
+            "🗑 **Видалення підручника**\nОберіть категорію:",
+            reply_markup=get_categories_keyboard(),
+        )
     elif text == "⚙️ Адмін-панель" and user.id == ADMIN_ID:
         await show_admin_panel(update, context)
+    elif context.user_data.get("delete_state") == "choosing_category" and user.id == ADMIN_ID:
+        if text in CATEGORIES:
+            context.user_data["delete_category"] = text
+            context.user_data["delete_state"] = "choosing_discipline"
+            await send_nav_message(
+                update,
+                context,
+                f"🗑 Категорія: **{text}**\nОберіть дисципліну:",
+                reply_markup=get_disciplines_keyboard(text),
+            )
+        else:
+            await send_nav_message(update, context, "Будь ласка, оберіть категорію з кнопок нижче.", reply_markup=get_categories_keyboard())
+    elif context.user_data.get("delete_state") == "choosing_discipline" and user.id == ADMIN_ID:
+        del_cat = context.user_data.get("delete_category")
+        if del_cat and text in CATEGORIES.get(del_cat, []):
+            context.user_data.pop("delete_state", None)
+            context.user_data.pop("delete_category", None)
+            await show_books_for_deletion(update, context, del_cat, text)
+        else:
+            await send_nav_message(
+                update,
+                context,
+                "Будь ласка, оберіть дисципліну з кнопок нижче.",
+                reply_markup=get_disciplines_keyboard(del_cat),
+            )
     elif context.user_data.get("waiting_for_search"):
         context.user_data["waiting_for_search"] = False
         await perform_search(update, context, text)
@@ -523,6 +594,22 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     await query.message.edit_text("✅ Матеріал успішно схвалено та додано до бібліотеки!")
                 else:
                     await query.message.edit_text("❌ Помилка збереження на GitHub.")
+        elif data.startswith("admin_del_"):
+            if query.from_user.id != ADMIN_ID:
+                await query.message.edit_text("⛔ Недостатньо прав.")
+                return
+            book_index = int(data.split("_")[2])
+            books = await load_books_from_github()
+            if 0 <= book_index < len(books):
+                removed = books.pop(book_index)
+                removed_title = removed.get("title", "Без назви")
+                success = await save_books_to_github(books, f"Delete book: {removed_title}")
+                if success:
+                    await query.message.edit_text(f"🗑 Підручник «{removed_title}» видалено з бібліотеки.")
+                else:
+                    await query.message.edit_text("❌ Помилка видалення на GitHub.")
+            else:
+                await query.message.edit_text("ℹ️ Цей підручник уже був видалений або список змінився.")
     except Exception as e:
         logger.error(f"Помилка в callback: {e}")
 
@@ -566,7 +653,8 @@ async def perform_search(update: Update, context: ContextTypes.DEFAULT_TYPE, key
 
 async def show_admin_panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
     keyboard = [
-        [KeyboardButton("⚙️ Додати підручник"), KeyboardButton("🔙 Назад у головне меню")],
+        [KeyboardButton("⚙️ Додати підручник"), KeyboardButton("🗑 Видалити підручник")],
+        [KeyboardButton("🔙 Назад у головне меню")],
     ]
     await send_nav_message(
         update,
